@@ -334,6 +334,9 @@ object PartyRepository {
         if (party.isHost && party.sharing) _sharedStream.value?.let { sendStream(it) }
         requestState(party)
         PartyChat.refresh()
+        // A second guest can join between the initial snapshot and our subscription.
+        // Reconcile once the channel is live, including after reconnects.
+        refreshMembers(announceMemberId = null)
     }
 
     private suspend fun onMessage(event: String, payload: JsonObject) {

@@ -11,7 +11,7 @@ on:
       image:
         description: Apple SDK (26 omits iOS 27.1 hinge and toolbar layout)
         type: choice
-        options: [xcode-27, macos-26]
+        options: [xcode-27, macos-26, macos-26-intel]
         default: xcode-27
       configuration:
         description: iOS build configuration
@@ -23,16 +23,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: watch-party-ios-${{ github.ref }}${{ inputs.image == 'macos-26' && '-sdk26' || '' }}
+  group: watch-party-ios-${{ github.ref }}${{ startsWith(inputs.image, 'macos-26') && '-sdk26' || '' }}
   cancel-in-progress: true
 
 jobs:
   ipa:
     name: Build unsigned full iOS IPA
-    runs-on: ${{ inputs.image == 'macos-26' && 'macos-26' || 'xcode-27' }}
+    runs-on: ${{ inputs.image == 'macos-26-intel' && 'macos-26-intel' || inputs.image == 'macos-26' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 210
     env:
-      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.image == 'macos-26' && '26.6' || '27.1' }}.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ startsWith(inputs.image, 'macos-26') && '26.6' || '27.1' }}.app/Contents/Developer
       IOS_CONFIGURATION: ${{ inputs.configuration || 'Debug' }}
       NUVIO_IOS_DISTRIBUTION: full
       GRADLE_OPTS: -Dfile.encoding=UTF-8
