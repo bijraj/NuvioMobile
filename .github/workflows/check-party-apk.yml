@@ -71,37 +71,38 @@ jobs:
             if timeout 5 adb get-state 2>/dev/null | grep -qx device; then break; fi
             sleep 2
           done
-          adb get-state
-          until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do
+          timeout -k 3 15 adb get-state
+          until [[ $(timeout -k 3 12 adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do
             (( SECONDS < 360 )) || exit 1
             sleep 2
           done
-          adb shell input keyevent KEYCODE_WAKEUP
-          adb shell wm dismiss-keyguard
-          adb install -t -g party.apk
-          adb logcat -b crash -c
-          # LinkActivity forwards to the launcher and immediately finishes.
-          # Wait for the destination activity, not the lifetime of the trampoline.
-          adb shell am start -a android.intent.action.VIEW -d nuvio://party/ABC234 -p "$app"
-          ready=false
-          for n in {1..24}; do
-            sleep 3
-            adb logcat -b crash -d > crash.txt
-            if grep -Fq "$app" crash.txt; then tail -45 crash.txt; exit 1; fi
-            adb shell dumpsys activity activities > activities.txt
-            if ! grep -Ei '(topResumedActivity|mResumedActivity).*com\.nuviodebug\.com/.*(AppIcon|MainActivity)' activities.txt; then continue; fi
-            if ! timeout 12 adb shell uiautomator dump /sdcard/ui.xml >/dev/null; then continue; fi
-            if ! adb exec-out cat /sdcard/ui.xml > ui.xml; then continue; fi
-            if grep -q "package=\"$app\"" ui.xml; then ready=true; break; fi
+          device_command() {
+            timeout -k 4 20 adb "$@"
+          }
+          device_command shell input keyevent KEYCODE_WAKEUP
+          device_command shell wm dismiss-keyguard
+          device_command shell wm size 720x1280
+          device_command shell wm density 300
+          timeout -k 5 120 adb install -t -g party.apk
+          device_command logcat -b crash -c
+          # Verify LinkActivity's destination rather than waiting on the short-lived forwarding activity.
+          device_command shell am start -a android.intent.action.VIEW -d nuvio://party/ABC234 -p "$app"
+          sleep 15
+          for n in {1..8}; do
+            device_command shell dumpsys activity activities > activities.txt
+            if grep -Ei '(topResumedActivity|mResumedActivity).*com\.nuviodebug\.com/.*(AppIcon|MainActivity)' activities.txt; then
+              if device_command shell uiautomator dump /sdcard/ui.xml && device_command exec-out cat /sdcard/ui.xml > ui.xml; then
+                if grep -q "package=\"$app\"" ui.xml; then break; fi
+              fi
+            fi
+            sleep 4
           done
-          if [[ "$ready" != true ]]; then
+          device_command logcat -d -s AndroidRuntime:E ActivityTaskManager:W > diagnostics.txt
+          if grep -q 'FATAL EXCEPTION' diagnostics.txt || ! grep -q "package=\"$app\"" ui.xml; then
             grep -Ei '(topResumedActivity|mResumedActivity)' activities.txt || true
-            adb logcat -d -s AndroidRuntime:E ActivityTaskManager:W | tail -50
+            tail -40 diagnostics.txt
             exit 1
           fi
           echo 'Nuvio handled the invitation and rendered its own view'
           if grep -Eqi 'welcome back|sign in|watch party|custom server|server options' ui.xml; then echo 'Nuvio entry screen detected'; fi
-          sleep 5
-          adb logcat -b crash -d > crash.txt
-          if grep -Fq "$app" crash.txt; then tail -45 crash.txt; exit 1; fi
-          adb shell pidof "$app"
+          device_command shell pidof "$app"
