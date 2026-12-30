@@ -39,19 +39,19 @@ jobs:
           gh api "$base/artifacts/$id/zip" > party.apk
           echo "${digest#sha256:}  party.apk" | sha256sum -c -
 
-      - name: Create API 35 x86_64 emulator
+      - name: Create API 33 x86_64 emulator
         run: |
           set -euo pipefail
           sudo chgrp "$(id -g)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          image='system-images;android-35;google_apis;x86_64'
+          image='system-images;android-33;google_apis;x86_64'
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$image" emulator platform-tools
           mkdir -p "$ANDROID_AVD_HOME"
           "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n party -k "$image" -d pixel --force -p "$ANDROID_AVD_HOME/party.avd" <<< no
           test -s "$ANDROID_AVD_HOME/party.avd/config.ini"
           # Older avdmanager versions store the descriptor in a different user directory.
           if [[ ! -s "$ANDROID_AVD_HOME/party.ini" ]]; then
-            printf 'avd.ini.encoding=UTF-8\npath=%s/party.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/party.ini"
+            printf 'avd.ini.encoding=UTF-8\npath=%s/party.avd\ntarget=android-33\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/party.ini"
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx party
 
@@ -62,10 +62,17 @@ jobs:
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           app=com.nuviodebug.com
-          "$ANDROID_HOME/emulator/emulator" -avd party -port 5554 -accel on -gpu swiftshader \
-            -no-window -no-audio -no-snapshot -no-boot-anim -memory 3072 > emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd party -port 5554 -accel on -gpu swiftshader -feature -Vulkan -cores 2 \
+            -no-window -no-audio -no-snapshot -no-boot-anim -memory 4096 > emulator.log 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          finish() {
+            if [[ $? != 0 ]]; then
+              tail -25 emulator.log
+              grep -E 'Displayed|FATAL EXCEPTION|ANR in|Process:|Caused by:|Fatal signal|[Ss]tart proc|Exception:' activity.log | tail -30 || true
+            fi
+            kill "$pid" 2>/dev/null || true
+          }
+          trap finish EXIT
           for n in {1..90}; do
             kill -0 "$pid" 2>/dev/null || { tail -30 emulator.log; exit 1; }
             if timeout 5 adb get-state 2>/dev/null | grep -qx device; then break; fi
@@ -85,21 +92,28 @@ jobs:
           device_command shell wm density 300
           timeout -k 5 120 adb install -t -g party.apk
           device_command logcat -b crash -c
+          adb logcat -v brief AndroidRuntime:E ActivityTaskManager:I ActivityManager:I libc:F '*:S' >activity.log 2>&1 &
+          echo 'Checking app startup'
+          device_command shell am start -n "$app/com.nuvio.app.launcher.AppIconDefault"
+          sleep 20
+          device_command shell pidof "$app"
+          echo 'Opening invitation'
           # Verify LinkActivity's destination rather than waiting on the short-lived forwarding activity.
           device_command shell am start -a android.intent.action.VIEW -d nuvio://party/ABC234 -p "$app"
           sleep 15
           for n in {1..8}; do
-            device_command shell dumpsys activity activities > activities.txt
-            if grep -Ei '(topResumedActivity|mResumedActivity).*com\.nuviodebug\.com/.*(AppIcon|MainActivity)' activities.txt; then
+            echo "Checking foreground window, attempt $n"
+            device_command shell dumpsys window > activities.txt
+            if grep -Ei '(mCurrentFocus|mFocusedApp|Window #[0-9]+).*com\.nuviodebug\.com/.*(AppIcon|MainActivity)' activities.txt; then
               if device_command shell uiautomator dump /sdcard/ui.xml && device_command exec-out cat /sdcard/ui.xml > ui.xml; then
                 if grep -q "package=\"$app\"" ui.xml; then break; fi
               fi
             fi
             sleep 4
           done
-          device_command logcat -d -s AndroidRuntime:E ActivityTaskManager:W > diagnostics.txt
+          grep -E 'AndroidRuntime|ActivityTaskManager' activity.log > diagnostics.txt || true
           if grep -q 'FATAL EXCEPTION' diagnostics.txt || ! grep -q "package=\"$app\"" ui.xml; then
-            grep -Ei '(topResumedActivity|mResumedActivity)' activities.txt || true
+            grep -Ei '(mCurrentFocus|mFocusedApp|Window #[0-9]+)' activities.txt || true
             tail -40 diagnostics.txt
             exit 1
           fi
