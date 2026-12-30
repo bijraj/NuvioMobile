@@ -1,0 +1,81 @@
+name: Check Watch Party Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Watch Party Android APK run ID
+        type: string
+        required: true
+
+permissions:
+  actions: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - name: Verify source run and APK digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          base="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$base/runs/$RUN_ID" | jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .repository.full_name == $repo and .head_repository.full_name == $repo and
+            .path == ".github/workflows/watch-party-android.yml" and .head_branch == "watch-party" and
+            (.event == "push" or .event == "workflow_dispatch") and .conclusion == "success"'
+          artifact=$(gh api "$base/runs/$RUN_ID/artifacts" | jq -er '
+            [.artifacts[] | select(.name=="nuvio-watch-party-android.apk" and .expired==false)]
+            | select(length==1) | .[0] | "\(.id) \(.digest)"')
+          read -r id digest <<< "$artifact"
+          [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          # The source workflow uses archive: false, so the response is the APK itself.
+          gh api "$base/artifacts/$id/zip" > party.apk
+          echo "${digest#sha256:}  party.apk" | sha256sum -c -
+
+      - name: Create API 35 x86_64 emulator
+        run: |
+          set -euo pipefail
+          sudo chgrp "$(id -g)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "$image" emulator platform-tools
+          "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n party -k "$image" -d pixel --force <<< no
+
+      - name: Open a sample party invitation on a fresh device
+        env:
+          ANDROID_SERIAL: emulator-5554
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          app=com.nuviodebug.com
+          "$ANDROID_HOME/emulator/emulator" -avd party -port 5554 -accel on -gpu swiftshader \
+            -no-window -no-audio -no-snapshot -no-boot-anim -memory 3072 > emulator.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          timeout 180 adb wait-for-device || { tail -30 emulator.log; exit 1; }
+          until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do
+            (( SECONDS < 360 )) || exit 1
+            sleep 2
+          done
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install -t -g party.apk
+          adb logcat -b crash -c
+          adb shell am start -W -a android.intent.action.VIEW -d nuvio://party/ABC234 -p "$app" | tee launch.txt
+          grep -F 'Status: ok' launch.txt
+          sleep 15
+          adb shell pidof "$app"
+          adb shell dumpsys activity activities | grep -Ei '(topResumedActivity|mResumedActivity).*com\.nuviodebug\.com/'
+          if timeout 15 adb shell uiautomator dump /sdcard/ui.xml >/dev/null && adb shell test -s /sdcard/ui.xml; then
+            adb exec-out cat /sdcard/ui.xml > ui.xml
+            grep -q "package=\"$app\"" ui.xml
+            grep -Eqi 'welcome back|sign in|watch party|custom server' ui.xml && echo 'Nuvio entry screen detected'
+          fi
+          adb logcat -b crash -d > crash.txt
+          if grep -Fq "$app" crash.txt; then echo 'Nuvio crashed'; exit 1; fi
+          adb shell pidof "$app"
