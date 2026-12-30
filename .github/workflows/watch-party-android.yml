@@ -3,6 +3,9 @@ name: Watch Party Android APK
 on:
   push:
     branches: [watch-party]
+    paths-ignore:
+      - .github/workflows/watch-party-ios.yml
+      - '**/*.md'
   workflow_dispatch:
 
 permissions:
