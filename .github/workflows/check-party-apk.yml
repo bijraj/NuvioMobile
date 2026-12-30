@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           app=com.nuviodebug.com
-          "$ANDROID_HOME/emulator/emulator" -avd party -port 5554 -accel on -gpu swiftshader -feature -Vulkan -cores 2 \
+          "$ANDROID_HOME/emulator/emulator" -avd party -port 5554 -accel on -gpu lavapipe -cores 2 \
             -no-window -no-audio -no-snapshot -no-boot-anim -memory 4096 > emulator.log 2>&1 &
           pid=$!
           finish() {
@@ -93,30 +93,21 @@ jobs:
           timeout -k 5 120 adb install -t -g party.apk
           device_command logcat -b crash -c
           adb logcat -v brief AndroidRuntime:E ActivityTaskManager:I ActivityManager:I libc:F '*:S' >activity.log 2>&1 &
-          echo 'Checking app startup'
-          device_command shell am start -n "$app/com.nuvio.app.launcher.AppIconDefault"
-          sleep 20
-          device_command shell pidof "$app"
-          echo 'Opening invitation'
-          # Verify LinkActivity's destination rather than waiting on the short-lived forwarding activity.
+          echo 'Opening a party invitation from a clean install'
           device_command shell am start -a android.intent.action.VIEW -d nuvio://party/ABC234 -p "$app"
-          sleep 15
-          for n in {1..8}; do
-            echo "Checking foreground window, attempt $n"
-            device_command shell dumpsys window > activities.txt
-            if grep -Ei '(mCurrentFocus|mFocusedApp|Window #[0-9]+).*com\.nuviodebug\.com/.*(AppIcon|MainActivity)' activities.txt; then
-              if device_command shell uiautomator dump /sdcard/ui.xml && device_command exec-out cat /sdcard/ui.xml > ui.xml; then
-                if grep -q "package=\"$app\"" ui.xml; then break; fi
-              fi
-            fi
-            sleep 4
+          # LinkActivity forwards the intent. Wait for Android to report the real launcher frame.
+          for n in {1..45}; do
+            kill -0 "$pid"
+            if grep -q 'FATAL EXCEPTION' activity.log; then exit 1; fi
+            if grep -Fq "Displayed $app/com.nuvio.app.launcher.AppIconDefault" activity.log; then break; fi
+            sleep 1
           done
-          grep -E 'AndroidRuntime|ActivityTaskManager' activity.log > diagnostics.txt || true
-          if grep -q 'FATAL EXCEPTION' diagnostics.txt || ! grep -q "package=\"$app\"" ui.xml; then
-            grep -Ei '(mCurrentFocus|mFocusedApp|Window #[0-9]+)' activities.txt || true
-            tail -40 diagnostics.txt
-            exit 1
-          fi
-          echo 'Nuvio handled the invitation and rendered its own view'
+          grep -F "Displayed $app/com.nuvio.app.launcher.AppIconDefault" activity.log
+          device_command shell uiautomator dump /sdcard/ui.xml
+          device_command exec-out cat /sdcard/ui.xml > ui.xml
+          grep -q "package=\"$app\"" ui.xml
           if grep -Eqi 'welcome back|sign in|watch party|custom server|server options' ui.xml; then echo 'Nuvio entry screen detected'; fi
+          sleep 10
           device_command shell pidof "$app"
+          if grep -E 'FATAL EXCEPTION|Fatal signal|ANR in com.nuviodebug.com' activity.log; then exit 1; fi
+          echo 'Nuvio displayed the invitation destination and stayed running'
