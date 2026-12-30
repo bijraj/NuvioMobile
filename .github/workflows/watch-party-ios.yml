@@ -1,0 +1,71 @@
+name: Watch Party iOS
+
+on:
+  push:
+    branches: [watch-party]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch-party-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    name: Build unsigned full iOS IPA
+    runs-on: xcode-27
+    timeout-minutes: 100
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      IOS_CONFIGURATION: Release
+      NUVIO_IOS_DISTRIBUTION: full
+      GRADLE_OPTS: -Dfile.encoding=UTF-8
+      KOTLIN_DAEMON_JVMARGS: -Xmx2048M
+      NUVIO_GRADLE_JVMARGS: -Xmx4608M -Dfile.encoding=UTF-8 -XX:MaxMetaspaceSize=768M
+      NUVIO_KOTLIN_NATIVE_JVMARGS: -Xmx4608M
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache Kotlin Native
+        uses: actions/cache@v5
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gradle/libs.versions.toml') }}
+
+      - name: Check toolchain and prepare public dependencies
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          # The runtime config generator declares this file as an input.
+          touch local.properties
+          ./scripts/prepare-ios-dependencies.sh
+
+      - name: Build and verify unsigned arm64 IPA
+        run: ./scripts/build-ios-ipa.sh
+
+      - name: Record artifact checksum
+        run: |
+          ipa=(build/ios-ipa/*-full-release.ipa)
+          [[ ${#ipa[@]} -eq 1 && -s "${ipa[0]}" ]]
+          shasum -a 256 "${ipa[0]}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA for sideloading
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuvio-watch-party-ios-${{ github.sha }}
+          path: build/ios-ipa/*-full-release.ipa
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

@@ -3,7 +3,9 @@ package com.nuvio.app.features.party
 import co.touchlab.kermit.Logger
 import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
+import com.nuvio.app.core.network.ServerConfiguration
 import com.nuvio.app.core.network.ServerConfigurationRepository
+import com.nuvio.app.core.network.ServerDiscoveryService
 import com.nuvio.app.core.sync.AppForegroundMonitor
 import com.nuvio.app.core.sync.AppVisibility
 import com.nuvio.app.core.sync.SyncClientIdentity
@@ -24,7 +26,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -71,9 +76,9 @@ object PartyRepository {
     private val _sharedStream = MutableStateFlow<PartyStream?>(null)
     val sharedStream: StateFlow<PartyStream?> = _sharedStream.asStateFlow()
 
-    private val _enabled = MutableStateFlow(true)
-    val available: StateFlow<Boolean> = combine(ServerConfigurationRepository.active, _enabled) { server, enabled ->
-        server.capabilities.watchParty && enabled
+    private val _enabled = MutableStateFlow<Pair<ServerConfiguration, Boolean>?>(null)
+    val available: StateFlow<Boolean> = combine(ServerConfigurationRepository.active, _enabled) { server, result ->
+        result?.takeIf { it.first == server }?.second ?: server.capabilities.watchParty
     }.stateIn(scope, SharingStarted.Eagerly, ServerConfigurationRepository.active.value.capabilities.watchParty)
 
     private var channel: PartyChannel? = null
@@ -97,11 +102,12 @@ object PartyRepository {
             }
         }
         scope.launch {
-            refreshEnabled()
-            AppForegroundMonitor.events()
+            val active = ServerConfigurationRepository.active
+            val foreground = AppForegroundMonitor.events()
                 .flowOn(Dispatchers.Main)
                 .filter { it == AppVisibility.Foreground }
-                .collect { refreshEnabled() }
+                .map { active.value }
+            merge(active, foreground).collectLatest { refreshEnabled(it) }
         }
     }
 
@@ -236,7 +242,7 @@ object PartyRepository {
                     val sentAt = clock.mark()
                     val snapshot = request(identity())
                     partyErrorOf(snapshot.error)?.let { error ->
-                        if (error == PartyError.Unavailable) _enabled.value = false
+                        if (error == PartyError.Unavailable) _enabled.value = ServerConfigurationRepository.active.value to false
                         return@withLock error
                     }
                     val party = snapshot.toActiveParty() ?: return@withLock PartyError.Network
@@ -355,7 +361,7 @@ object PartyRepository {
                 hostMemberId = payload.string("host_member_id"),
             )
             "ended" -> {
-                if (payload.string("reason") == "disabled") _enabled.value = false
+                if (payload.string("reason") == "disabled") _enabled.value = ServerConfigurationRepository.active.value to false
                 finish(PartyEvent.Ended)
             }
             "media" -> {
@@ -537,7 +543,8 @@ object PartyRepository {
         persistJob = sessionScope?.launch {
             delay(PERSIST_DELAY)
             val party = _state.value.party ?: return@launch
-            val playback = _playback.value ?: return@launch
+            // A guest can play or seek during the debounce. Only persist our own control.
+            val playback = _playback.value?.forPersistence(party.memberId, party.media.key) ?: return@launch
             runRemote { PartyApi.update(party.id, deviceId(), null, playback) }?.let { applySnapshot(it) }
         }
     }
@@ -551,10 +558,19 @@ object PartyRepository {
         }
     }
 
-    private suspend fun refreshEnabled() {
-        if (!ServerConfigurationRepository.active.value.capabilities.watchParty) return
+    private suspend fun refreshEnabled(server: ServerConfiguration) {
+        // Older self-host installations cached the capability before the upgrade.
+        // Recheck without changing the signed-in account, endpoint or stored key.
+        if (!server.capabilities.watchParty) {
+            if (!server.isCustom) return
+            val discovery = ServerDiscoveryService.discover(server.discoveryUrl ?: server.backendUrl).getOrNull()
+                ?: return
+            if (!server.acceptsPartyDiscovery(discovery)) return
+        }
+        if (ServerConfigurationRepository.active.value != server) return
         val enabled = runRemote { PartyApi.enabled() } ?: return
-        _enabled.value = enabled
+        if (ServerConfigurationRepository.active.value != server) return
+        _enabled.value = server to enabled
         if (!enabled) finish(PartyEvent.Ended)
     }
 
