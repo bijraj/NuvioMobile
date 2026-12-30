@@ -80,16 +80,28 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install -t -g party.apk
           adb logcat -b crash -c
-          adb shell am start -W -a android.intent.action.VIEW -d nuvio://party/ABC234 -p "$app" | tee launch.txt
-          grep -F 'Status: ok' launch.txt
-          sleep 15
-          adb shell pidof "$app"
-          adb shell dumpsys activity activities | grep -Ei '(topResumedActivity|mResumedActivity).*com\.nuviodebug\.com/'
-          if timeout 15 adb shell uiautomator dump /sdcard/ui.xml >/dev/null && adb shell test -s /sdcard/ui.xml; then
-            adb exec-out cat /sdcard/ui.xml > ui.xml
-            grep -q "package=\"$app\"" ui.xml
-            grep -Eqi 'welcome back|sign in|watch party|custom server' ui.xml && echo 'Nuvio entry screen detected'
+          # LinkActivity forwards to the launcher and immediately finishes.
+          # Wait for the destination activity, not the lifetime of the trampoline.
+          adb shell am start -a android.intent.action.VIEW -d nuvio://party/ABC234 -p "$app"
+          ready=false
+          for n in {1..24}; do
+            sleep 3
+            adb logcat -b crash -d > crash.txt
+            if grep -Fq "$app" crash.txt; then tail -45 crash.txt; exit 1; fi
+            adb shell dumpsys activity activities > activities.txt
+            if ! grep -Ei '(topResumedActivity|mResumedActivity).*com\.nuviodebug\.com/.*(AppIcon|MainActivity)' activities.txt; then continue; fi
+            if ! timeout 12 adb shell uiautomator dump /sdcard/ui.xml >/dev/null; then continue; fi
+            if ! adb exec-out cat /sdcard/ui.xml > ui.xml; then continue; fi
+            if grep -q "package=\"$app\"" ui.xml; then ready=true; break; fi
+          done
+          if [[ "$ready" != true ]]; then
+            grep -Ei '(topResumedActivity|mResumedActivity)' activities.txt || true
+            adb logcat -d -s AndroidRuntime:E ActivityTaskManager:W | tail -50
+            exit 1
           fi
+          echo 'Nuvio handled the invitation and rendered its own view'
+          if grep -Eqi 'welcome back|sign in|watch party|custom server|server options' ui.xml; then echo 'Nuvio entry screen detected'; fi
+          sleep 5
           adb logcat -b crash -d > crash.txt
-          if grep -Fq "$app" crash.txt; then echo 'Nuvio crashed'; exit 1; fi
+          if grep -Fq "$app" crash.txt; then tail -45 crash.txt; exit 1; fi
           adb shell pidof "$app"
