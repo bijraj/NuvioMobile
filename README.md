@@ -12,6 +12,19 @@
 
 </div>
 
+## Watch Party fork
+
+Download the [full Android APK](https://github.com/bijraj/NuvioMobile/actions/workflows/watch-party-android.yml) or the [iPhone and iPad IPA](https://github.com/bijraj/NuvioMobile/actions/workflows/watch-party-ios.yml). The Android test app uses a separate debug ID and a temporary signing key. Future builds may require uninstalling the previous test app. The arm64 IPA requires signing and provisioning before installation. It defaults to Debug, with Release available under **Run workflow**.
+
+Sign in to GitHub and open a successful **watch-party** run. Its **Artifacts** section contains the builds from this fork. The release links elsewhere in this README lead to upstream Nuvio.
+
+1. On the sign-in screen, select **⋮ → Connect to custom server** and review the server address. Use the same trusted server on every device. Switching servers signs you out of the current account.
+2. Sign in with separate accounts for independent viewers. Start an add-on video in the built-in player, then choose **Watch party → Start watch party**.
+3. Open **Settings → Watch party** on the other device, enter the six-character code and select a matching source. Each viewer normally plays their own copy. Leave **Share my stream** off for private sources.
+4. Try play, pause and seek, then end the room from the host.
+
+The server must advertise `capabilities.watch_party` at `/.well-known/nuvio` and provide the party RPCs and private realtime channels. After a server upgrade, reopen the app to refresh support. This fork verifies the same backend address and public key before enabling previously hidden controls. It also avoids resending another member’s playback changes and filters URL-shaped add-on IDs from room metadata.
+
 ## Get Nuvio Mobile
 
 - [Android on Google Play](https://play.google.com/store/apps/details?id=com.nuvio.app)
