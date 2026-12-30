@@ -12,7 +12,7 @@ on:
         description: Apple SDK (26 omits iOS 27.1 hinge and toolbar layout)
         type: choice
         options: [xcode-27, macos-26, macos-26-intel]
-        default: xcode-27
+        default: macos-26-intel
       configuration:
         description: iOS build configuration
         type: choice
@@ -23,16 +23,16 @@ permissions:
   contents: read
 
 concurrency:
-  group: watch-party-ios-${{ github.ref }}${{ startsWith(inputs.image, 'macos-26') && '-sdk26' || '' }}
+  group: watch-party-ios-${{ github.ref }}${{ inputs.image == 'xcode-27' && '-sdk27' || '-sdk26' }}
   cancel-in-progress: true
 
 jobs:
   ipa:
     name: Build unsigned full iOS IPA
-    runs-on: ${{ inputs.image == 'macos-26-intel' && 'macos-26-intel' || inputs.image == 'macos-26' && 'macos-26' || 'xcode-27' }}
+    runs-on: ${{ inputs.image == 'xcode-27' && 'xcode-27' || inputs.image == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 210
     env:
-      DEVELOPER_DIR: /Applications/Xcode_${{ startsWith(inputs.image, 'macos-26') && '26.6' || '27.1' }}.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.image == 'xcode-27' && '27.1' || '26.6' }}.app/Contents/Developer
       IOS_CONFIGURATION: ${{ inputs.configuration || 'Debug' }}
       NUVIO_IOS_DISTRIBUTION: full
       GRADLE_OPTS: -Dfile.encoding=UTF-8
@@ -78,7 +78,7 @@ jobs:
       - name: Upload IPA for sideloading
         uses: actions/upload-artifact@v7
         with:
-          name: nuvio-watch-party-ios-${{ inputs.image || 'xcode-27' }}-${{ env.IOS_CONFIGURATION }}-${{ github.sha }}
+          name: nuvio-watch-party-ios-${{ inputs.image || 'macos-26-intel' }}-${{ env.IOS_CONFIGURATION }}-${{ github.sha }}
           path: build/ios-ipa/*-full-*.ipa
           compression-level: 0
           if-no-files-found: error

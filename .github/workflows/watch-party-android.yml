@@ -5,6 +5,8 @@ on:
     branches: [watch-party]
     paths-ignore:
       - .github/workflows/watch-party-ios.yml
+      - .github/workflows/check-party-apk.yml
+      - iosApp/**
       - '**/*.md'
   workflow_dispatch:
 
