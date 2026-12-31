@@ -42,7 +42,7 @@ jobs:
           # The runtime config task declares this file as an input. Use the
           # project's public defaults and the runner's generated debug key.
           : > local.properties
-          ./gradlew :androidApp:assembleFullDebug \
+          ./gradlew :androidApp:assembleFullDebug :androidApp:assembleFullDebugAndroidTest \
             -Pnuvio.android.distribution=full \
             -Pnuvio.ios.distribution=appstore \
             -Pkotlin.compiler.execution.strategy=in-process \
@@ -54,7 +54,11 @@ jobs:
           cp androidApp/build/outputs/apk/full/debug/androidApp-full-debug.apk nuvio-watch-party-android.apk
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           "$signer" verify --verbose nuvio-watch-party-android.apk
-          sha256sum nuvio-watch-party-android.apk | tee -a "$GITHUB_STEP_SUMMARY"
+          tests=(androidApp/build/outputs/apk/androidTest/full/debug/*.apk)
+          [[ ${#tests[@]} -eq 1 && -s "${tests[0]}" ]]
+          cp "${tests[0]}" party-instrumentation.apk
+          "$signer" verify --verbose party-instrumentation.apk
+          sha256sum nuvio-watch-party-android.apk party-instrumentation.apk | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload installable test APK
         uses: actions/upload-artifact@v7
@@ -63,3 +67,11 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload matching instrumentation APK for the emulator
+        uses: actions/upload-artifact@v7
+        with:
+          path: party-instrumentation.apk
+          archive: false
+          if-no-files-found: error
+          retention-days: 7

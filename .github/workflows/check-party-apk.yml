@@ -30,14 +30,19 @@ jobs:
             .repository.full_name == $repo and .head_repository.full_name == $repo and
             .path == ".github/workflows/watch-party-android.yml" and .head_branch == "watch-party" and
             (.event == "push" or .event == "workflow_dispatch") and .conclusion == "success"'
-          artifact=$(gh api "$base/runs/$RUN_ID/artifacts" | jq -er '
-            [.artifacts[] | select(.name=="nuvio-watch-party-android.apk" and .expired==false)]
-            | select(length==1) | .[0] | "\(.id) \(.digest)"')
-          read -r id digest <<< "$artifact"
-          [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          # The source workflow uses archive: false, so the response is the APK itself.
-          gh api "$base/artifacts/$id/zip" > party.apk
-          echo "${digest#sha256:}  party.apk" | sha256sum -c -
+          gh api "$base/runs/$RUN_ID/artifacts" > artifacts.json
+          fetch_apk() {
+            local artifact id digest
+            artifact=$(jq -er --arg name "$1" '
+              [.artifacts[] | select(.name==$name and .expired==false)]
+              | select(length==1) | .[0] | "\(.id) \(.digest)"' artifacts.json)
+            read -r id digest <<< "$artifact"
+            [[ "$id" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            gh api "$base/artifacts/$id/zip" > "$2"
+            echo "${digest#sha256:}  $2" | sha256sum -c -
+          }
+          fetch_apk nuvio-watch-party-android.apk party.apk
+          fetch_apk party-instrumentation.apk party-test.apk
 
       - name: Create API 33 x86_64 emulator
         run: |
@@ -111,3 +116,12 @@ jobs:
           device_command shell pidof "$app"
           if grep -E 'FATAL EXCEPTION|Fatal signal|ANR in com.nuviodebug.com' activity.log; then exit 1; fi
           echo 'Nuvio displayed the invitation destination and stayed running'
+
+          echo 'Checking the host foreground service through a minimize and resume'
+          timeout -k 5 120 adb install -t -g party-test.apk
+          runner=$(device_command shell pm list instrumentation | tr -d '\r' | awk -v app="$app" 'index($0, "(target="app")") {sub(/^instrumentation:/,"",$1); print $1}')
+          [[ -n "$runner" ]]
+          timeout -k 5 180 adb shell am instrument -w -r \
+            -e class com.nuvio.android.WatchPartyBackgroundTest "$runner" | tee result.log
+          grep -F 'OK (1 test)' result.log
+          if grep -E 'FATAL EXCEPTION|Fatal signal|ANR in com.nuviodebug.com' activity.log; then exit 1; fi
