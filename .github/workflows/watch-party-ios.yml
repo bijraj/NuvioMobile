@@ -5,6 +5,9 @@ on:
     branches: [watch-party]
     paths-ignore:
       - .github/workflows/watch-party-android.yml
+      - .github/workflows/check-party-apk.yml
+      - androidApp/**
+      - composeApp/src/androidMain/**
       - '**/*.md'
   workflow_dispatch:
     inputs:
@@ -61,6 +64,8 @@ jobs:
       - name: Check toolchain and prepare public dependencies
         run: |
           xcodebuild -version
+          xcrun swiftc iosApp/iosApp/Player/PartyBackgroundPlayback.swift iosApp/iosAppTests/PartyBackgroundPlaybackChecks.swift -o "$RUNNER_TEMP/test-party-background"
+          "$RUNNER_TEMP/test-party-background"
           xcrun --sdk iphoneos --show-sdk-version
           # The runtime config generator declares this file as an input.
           touch local.properties

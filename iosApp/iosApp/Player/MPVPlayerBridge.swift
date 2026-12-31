@@ -308,7 +308,10 @@ final class MPVPlayerViewController: UIViewController {
     private var appliedSubPos: Int?
     private var pictureInPictureController: PlayerPictureInPictureController?
     var systemControlHandler: PlayerSystemControlHandler?
-    var keepsPlaybackInBackground: Bool { pictureInPictureController?.keepsPlaybackAlive == true }
+    private var backgroundPlayback = PartyBackgroundPlayback.inlineOrPiP
+    var keepsPlaybackInBackground: Bool {
+        pictureInPictureController?.keepsPlaybackAlive == true || backgroundPlayback == .hostAudio
+    }
     private var lastAppliedDrawableSize: CGSize = .zero
     private var externallyManagedViewSize: CGSize?
     private var pendingSurfaceLayoutWorkItems: [DispatchWorkItem] = []
@@ -636,16 +639,38 @@ final class MPVPlayerViewController: UIViewController {
     @objc private func enterBackground() {
         guard mpv != nil else { return }
         if pictureInPictureController?.enteredBackground() == true { return }
-        pauseBackgroundPlayback()
+        handleUnavailablePiP()
+    }
+
+    func handleUnavailablePiP() {
+        guard mpv != nil, backgroundPlayback == .inlineOrPiP else { return }
+        // The player already owns an AVAudioSession for movie playback. Only continue
+        // the host's real, unmuted soundtrack, never an idle or null audio device.
+        let hosting = systemControlHandler?.isHostingWatchParty() == true
+        let output = getString("current-ao") ?? ""
+        let audible = !output.isEmpty && output != "null" && getInt("aid") > 0 &&
+            !getFlag("mute") && getDouble("volume") > 0
+        backgroundPlayback = .withoutPiP(
+            hosting: hosting,
+            playing: isPlayerPlaying,
+            pausedOrEnded: getFlag("pause") || getFlag("eof-reached"),
+            hasAudibleOutput: audible
+        )
+        if backgroundPlayback != .hostAudio { pausePlayback() }
+        setStringProperty("vid", "no")
     }
 
     func pauseBackgroundPlayback() {
+        // Closing PiP explicitly is a stop request, not a failed automatic start.
+        backgroundPlayback = .pausedByUser
         pausePlayback()
         setStringProperty("vid", "no")
     }
 
     func restoreBackgroundVideo() {
+        guard backgroundPlayback != .inlineOrPiP else { return }
         setStringProperty("vid", "auto")
+        if backgroundPlayback.restoreVideo() { playPlayback() }
     }
 
     @objc private func enterForeground() {
@@ -653,7 +678,6 @@ final class MPVPlayerViewController: UIViewController {
         let wasInPictureInPicture = pictureInPictureController?.enteredForeground() == true
         if wasInPictureInPicture { return }
         restoreBackgroundVideo()
-        playPlayback()
     }
 
     // MARK: - Playback API
@@ -1119,6 +1143,10 @@ final class MPVPlayerViewController: UIViewController {
     /// Only reads cheap scalar properties; does NOT re-enumerate tracks.
     func refreshPlaybackState() {
         guard mpv != nil else { return }
+        if backgroundPlayback == .hostAudio, systemControlHandler?.isHostingWatchParty() != true {
+            // Leaving the party or switching titles ends the host-only audio fallback.
+            pauseBackgroundPlayback()
+        }
         let duration = getDouble("duration")
         let position = getDouble("time-pos")
         let cached = getDouble("demuxer-cache-time")
